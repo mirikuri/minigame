@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>змейка</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{--paper:#ebe3d0;--ink:#1c1a17;--red:#d1452a;--green:#2f6b4f;--mute:#8a8070}
+  html,body{height:100%;background:#d8cfb9;overflow:hidden;touch-action:none}
+  body{font-family:"Courier New",Courier,monospace;color:var(--ink);display:flex;align-items:center;justify-content:center}
+  #wrap{position:relative;width:min(100vw,480px);height:min(100vh,800px);border:3px solid var(--ink);background:var(--paper);overflow:hidden;display:flex;flex-direction:column}
+  #hud{display:flex;justify-content:space-between;padding:10px 12px;font-size:14px;font-weight:bold;border-bottom:2px solid var(--ink)}
+  #field{flex:1;position:relative}
+  canvas{position:absolute;inset:0;width:100%;height:100%}
+  .screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:16px;background:var(--paper);padding:32px}
+  .screen.hidden{display:none}
+  h1{font-size:34px;line-height:1;letter-spacing:-1px;text-transform:uppercase}
+  h1 span{color:var(--red)}
+  p{font-size:13px;line-height:1.5;max-width:340px}
+  hr{width:100%;border:0;border-top:2px solid var(--ink)}
+  button{font-family:inherit;font-size:16px;font-weight:bold;padding:10px 20px;background:var(--ink);color:var(--paper);border:0;cursor:pointer}
+  button:active{transform:translate(2px,2px)}
+  .big{font-size:48px;font-weight:bold;color:var(--red)}
+  small{font-size:12px;color:var(--mute)}
+  a.back{font-size:13px;color:var(--ink);font-weight:bold}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud"><span id="score">000</span><span id="spd"></span><span id="bestH"></span></div>
+  <div id="field">
+    <canvas id="c"></canvas>
+    <div class="screen" id="start">
+      <h1>sna<span>ke</span></h1>
+      <hr>
+      <p>Красный байт добавляет одну клетку и немного скорости. Стены пропускают на другую сторону, свой хвост нет.</p>
+      <p>Стрелки или WASD. На телефоне свайпы.<br>Пробел ставит паузу.</p>
+      <hr>
+      <small id="best0"></small>
+      <button id="go">ИГРАТЬ</button>
+      <a class="back" href="/">&lt; все игры</a>
+    </div>
+    <div class="screen hidden" id="over">
+      <h1>segmentation<br><span>fault</span></h1>
+      <hr>
+      <div class="big" id="final">0</div>
+      <small id="best1"></small>
+      <button id="again">ЕЩЁ РАЗ</button>
+      <a class="back" href="/">&lt; все игры</a>
+    </div>
+    <div class="screen hidden" id="paused"><h1>пауза</h1><p>Пробел или тап, чтобы продолжить.</p></div>
+  </div>
+</div>
+<script>
+const INK='#1c1a17',RED='#d1452a',PAPER='#ebe3d0',LINE='#d6ccb4';
+const $=id=>document.getElementById(id);
+const cv=$('c'),ctx=cv.getContext('2d'),field=$('field');
+const COLS=18;
+let W,H,DPR,cell,ROWS,ox,oy;
+function resize(){
+  DPR=Math.min(devicePixelRatio||1,2);W=field.clientWidth;H=field.clientHeight;
+  cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);
+  cell=Math.floor(W/COLS);
+  const rows=Math.floor(H/cell);
+  if(state!=='play'&&state!=='pause')ROWS=rows;
+  ox=Math.floor((W-cell*COLS)/2);oy=Math.floor((H-cell*ROWS)/2);
+}
+let state='menu';
+addEventListener('resize',resize);resize();
+
+const store={get(){try{return +localStorage.getItem('snake_best')||0}catch(e){return 0}},set(v){try{localStorage.setItem('snake_best',v)}catch(e){}}};
+let best=store.get();
+const showBest=()=>{const t=best?'рекорд '+best:'';$('best0').textContent=$('best1').textContent=t;$('bestH').textContent=best?'best '+best:''};showBest();
+
+let snake,dir,queue,food,score,step,acc,last=0,dead=0;
+
+function placeFood(){
+  const occ=new Set(snake.map(s=>s.x+','+s.y));
+  let x,y;do{x=Math.floor(Math.random()*COLS);y=Math.floor(Math.random()*ROWS)}while(occ.has(x+','+y));
+  food={x,y,bit:Math.random()<.5?'0':'1'};
+}
+function reset(){
+  ROWS=Math.floor(H/cell);oy=Math.floor((H-cell*ROWS)/2);
+  const cx=Math.floor(COLS/2),cy=Math.floor(ROWS/2);
+  snake=[{x:cx,y:cy},{x:cx-1,y:cy},{x:cx-2,y:cy}];
+  dir={x:1,y:0};queue=[];score=0;step=.16;acc=0;dead=0;placeFood();
+}
+reset();
+
+function start(){reset();state='play';['start','over','paused'].forEach(s=>$(s).classList.add('hidden'));last=performance.now()}
+$('go').onclick=start;$('again').onclick=start;
+
+function togglePause(){
+  if(state==='play'){state='pause';$('paused').classList.remove('hidden')}
+  else if(state==='pause'){state='play';$('paused').classList.add('hidden');last=performance.now()}
+}
+$('paused').addEventListener('pointerdown',togglePause);
+
+function turn(x,y){
+  const lastDir=queue.length?queue[queue.length-1]:dir;
+  if(lastDir.x===-x&&lastDir.y===-y)return;
+  if(lastDir.x===x&&lastDir.y===y)return;
+  if(queue.length<3)queue.push({x,y});
+}
+const KEYS={arrowup:[0,-1],w:[0,-1],arrowdown:[0,1],s:[0,1],arrowleft:[-1,0],a:[-1,0],arrowright:[1,0],d:[1,0]};
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(e.code==='Space'){e.preventDefault();if(state==='menu'||state==='over')start();else togglePause();return}
+  if(KEYS[k]&&state==='play'){e.preventDefault();turn(...KEYS[k])}
+});
+let sx=0,sy=0,swiping=false;
+cv.addEventListener('pointerdown',e=>{sx=e.clientX;sy=e.clientY;swiping=true});
+cv.addEventListener('pointermove',e=>{
+  if(!swiping||state!=='play')return;
+  const dx=e.clientX-sx,dy=e.clientY-sy;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<24)return;
+  if(Math.abs(dx)>Math.abs(dy))turn(Math.sign(dx),0);else turn(0,Math.sign(dy));
+  sx=e.clientX;sy=e.clientY;
+});
+cv.addEventListener('pointerup',()=>swiping=false);
+cv.addEventListener('pointercancel',()=>swiping=false);
+
+function tick(){
+  if(queue.length)dir=queue.shift();
+  const h=snake[0];
+  const n={x:(h.x+dir.x+COLS)%COLS,y:(h.y+dir.y+ROWS)%ROWS};
+  const eat=n.x===food.x&&n.y===food.y;
+  const body=eat?snake:snake.slice(0,-1);
+  if(body.some(s=>s.x===n.x&&s.y===n.y)){die();return}
+  snake.unshift(n);
+  if(eat){score++;step=Math.max(.06,step*.97);placeFood();if(navigator.vibrate)navigator.vibrate(10)}
+  else snake.pop();
+}
+function die(){
+  state='over';dead=1;
+  if(score>best){best=score;store.set(best)}
+  showBest();$('final').textContent=score;
+  if(navigator.vibrate)navigator.vibrate(80);
+  setTimeout(()=>$('over').classList.remove('hidden'),700);
+}
+
+function draw(){
+  ctx.fillStyle=PAPER;ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle=LINE;ctx.lineWidth=1;
+  for(let x=0;x<=COLS;x++){ctx.beginPath();ctx.moveTo(ox+x*cell+.5,oy);ctx.lineTo(ox+x*cell+.5,oy+ROWS*cell);ctx.stroke()}
+  for(let y=0;y<=ROWS;y++){ctx.beginPath();ctx.moveTo(ox,oy+y*cell+.5);ctx.lineTo(ox+COLS*cell,oy+y*cell+.5);ctx.stroke()}
+  // food
+  ctx.fillStyle=RED;ctx.fillRect(ox+food.x*cell+2,oy+food.y*cell+2,cell-3,cell-3);
+  ctx.fillStyle=PAPER;ctx.font=`bold ${Math.floor(cell*.6)}px "Courier New",monospace`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(food.bit,ox+food.x*cell+cell/2+.5,oy+food.y*cell+cell/2+1);
+  // snake
+  const flash=dead&&Math.floor(performance.now()/100)%2;
+  snake.forEach((s,i)=>{
+    ctx.fillStyle=flash?RED:INK;
+    const pad=i===0?1:2;
+    ctx.fillRect(ox+s.x*cell+pad,oy+s.y*cell+pad,cell-pad*2+1,cell-pad*2+1);
+  });
+  // eyes
+  const h=snake[0],cx=ox+h.x*cell+cell/2,cy=oy+h.y*cell+cell/2,e=Math.max(2,Math.floor(cell/7));
+  const px=dir.y!==0?cell/4:0,py=dir.x!==0?cell/4:0,fx=dir.x*cell/6,fy=dir.y*cell/6;
+  ctx.fillStyle=PAPER;
+  ctx.fillRect(cx+fx-px-e/2,cy+fy-py-e/2,e,e);ctx.fillRect(cx+fx+px-e/2,cy+fy+py-e/2,e,e);
+  $('score').textContent=String(score).padStart(3,'0');
+  $('spd').textContent='spd '+Math.round(1/step);
+}
+
+function loop(t){
+  const dt=Math.min((t-last)/1000,.1);last=t;
+  if(state==='play'){acc+=dt;while(acc>=step&&state==='play'){acc-=step;tick()}}
+  draw();requestAnimationFrame(loop);
+}
+requestAnimationFrame(t=>{last=t;loop(t)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='play')togglePause()});
+</script>
+</body>
+</html>
